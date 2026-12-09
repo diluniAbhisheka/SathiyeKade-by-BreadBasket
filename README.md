@@ -592,7 +592,7 @@ AI-assisted development and prototype limitations are disclosed transparently.
 
 ### Sathiye Kade
 
-**From backyard harvests to household baskets.**
+**Less guessing, more living.**
 
 **The cheapest isn't always the smartest.**
 
