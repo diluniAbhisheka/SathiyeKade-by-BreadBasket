@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix Remix Sathiye Kade",
+  "description": "Hyperlocal grocery price comparison, smart basket optimizer, and merchant rate broadcast app for Sri Lankan markets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

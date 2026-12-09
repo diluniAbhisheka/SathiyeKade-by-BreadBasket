@@ -1,0 +1,266 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Minimal shopper or merchant preferences stored privately per authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "role": { "type": "string", "enum": ["shopper", "merchant"] },
+        "displayName": { "type": "string" },
+        "originLocation": { "type": "string" },
+        "transportMode": { "type": "string", "enum": ["car", "tuktuk", "walk"] },
+        "timeLimit": { "type": "string", "enum": ["20 min", "45 min", "No rush"] },
+        "underBudgetToggle": { "type": "boolean" },
+        "selectedPriorities": { "type": "array", "items": { "type": "string" } },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "displayName", "originLocation", "transportMode", "timeLimit", "underBudgetToggle", "selectedPriorities", "createdAt", "updatedAt"]
+    },
+    "MerchantProfile": {
+      "title": "MerchantProfile",
+      "description": "Registered merchant profile linking an authenticated user to a shop name and optional Google placeId (never storing scraped Place attributes).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "shopName": { "type": "string" },
+        "placeId": { "type": "string" },
+        "role": { "type": "string", "enum": ["merchant"] },
+        "verifiedMerchant": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "shopName", "role", "verifiedMerchant", "createdAt", "updatedAt"]
+    },
+    "ShopPrice": {
+      "title": "ShopPrice",
+      "description": "Shop-specific normalized grocery price record keyed by shopId/placeId and catalogId with package size, stock status, user confirmation, and provenance.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "placeId": { "type": "string" },
+        "shopLabel": { "type": "string" },
+        "catalogId": { "type": "string" },
+        "productName": { "type": "string" },
+        "packagePriceLkr": { "type": "number" },
+        "packageSizeValue": { "type": "number" },
+        "packageSizeUnit": { "type": "string" },
+        "pricePerBaseUnit": { "type": "number" },
+        "basePriceUnit": { "type": "string", "enum": ["kg", "pcs", "L", "pack", "bundle", "bottle"] },
+        "stockStatus": { "type": "string", "enum": ["in_stock", "low_stock", "out_of_stock"] },
+        "source": { "type": "string", "enum": ["verified", "merchant_reported", "community_reported"] },
+        "userConfirmed": { "type": "boolean" },
+        "submittedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "shopId", "shopLabel", "catalogId", "productName", "packagePriceLkr",
+        "packageSizeValue", "packageSizeUnit", "pricePerBaseUnit", "basePriceUnit",
+        "stockStatus", "source", "userConfirmed", "submittedByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "ReceiptSubmission": {
+      "title": "ReceiptSubmission",
+      "description": "Append-only audit record for user-confirmed AI-extracted receipt price submissions.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string" },
+        "placeId": { "type": "string" },
+        "shopLabel": { "type": "string" },
+        "receiptDate": { "type": "string" },
+        "itemCount": { "type": "number" },
+        "userConfirmed": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["community_reported"] },
+        "authorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopId", "shopLabel", "itemCount", "userConfirmed", "source", "authorUid", "createdAt"]
+    },
+    "ShoppingListItem": {
+      "title": "ShoppingListItem",
+      "description": "Individual grocery item in a shopper's private shopping list with normalization and source provenance.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "catalogId": { "type": "string" },
+        "category": { "type": "string" },
+        "unit": { "type": "string" },
+        "quantity": { "type": "number" },
+        "normalizedBaseQty": { "type": "number" },
+        "priceUnit": { "type": "string" },
+        "inputRaw": { "type": "string" },
+        "icon": { "type": "string" },
+        "matchConfidence": { "type": "string", "enum": ["exact", "high", "uncertain", "unmatched"] },
+        "needsConfirmation": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["manual", "gemini_ai_confirmed", "demo"] },
+        "ownerUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "unit", "quantity", "icon", "source", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "MerchantProduct": {
+      "title": "MerchantProduct",
+      "description": "Public market product price & stock entry maintained by a registered merchant.",
+      "type": "object",
+      "properties": {
+        "shopName": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "price": { "type": "number" },
+        "unit": { "type": "string" },
+        "stockCount": { "type": "number" },
+        "stockStatus": { "type": "string", "enum": ["in_stock", "low_stock", "out_of_stock"] },
+        "icon": { "type": "string" },
+        "source": { "type": "string", "enum": ["merchant_verified", "merchant_reported", "demo_baseline"] },
+        "ownerUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopName", "name", "category", "price", "unit", "stockCount", "stockStatus", "icon", "source", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "PriceUpdate": {
+      "title": "PriceUpdate",
+      "description": "Immutable timestamped price change record published by a registered merchant.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "shopName": { "type": "string" },
+        "previousPrice": { "type": "number" },
+        "newPrice": { "type": "number" },
+        "unit": { "type": "string" },
+        "source": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productName", "shopName", "previousPrice", "newPrice", "unit", "source", "authorUid", "createdAt"]
+    },
+    "StockReport": {
+      "title": "StockReport",
+      "description": "Immutable timestamped stock status change record.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string" },
+        "productName": { "type": "string" },
+        "shopName": { "type": "string" },
+        "stockStatus": { "type": "string", "enum": ["in_stock", "low_stock", "out_of_stock"] },
+        "stockCount": { "type": "number" },
+        "source": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productName", "shopName", "stockStatus", "stockCount", "source", "authorUid", "createdAt"]
+    },
+    "CommunityReport": {
+      "title": "CommunityReport",
+      "description": "Post-visit shopper feedback on freshness, crowds, parking level, and stock without PII.",
+      "type": "object",
+      "properties": {
+        "storeName": { "type": "string" },
+        "type": { "type": "string", "enum": ["freshness", "parking", "crowd", "stock", "general"] },
+        "text": { "type": "string" },
+        "authorLabel": { "type": "string" },
+        "helpfulCount": { "type": "number" },
+        "crowdRating": { "type": "string" },
+        "parkingRating": { "type": "string" },
+        "freshnessRating": { "type": "string" },
+        "itemsFoundRating": { "type": "string" },
+        "source": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storeName", "type", "text", "authorLabel", "helpfulCount", "source", "authorUid", "createdAt"]
+    },
+    "ShopParkingConfig": {
+      "title": "ShopParkingConfig",
+      "description": "One-time merchant parking capacity configuration.",
+      "type": "object",
+      "properties": {
+        "shopName": { "type": "string" },
+        "totalSpots": { "type": "number" },
+        "parkingType": { "type": "string", "enum": ["covered", "open-air", "basement", "street"] },
+        "ownerUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shopName", "totalSpots", "parkingType", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "SupplierProfile": {
+      "title": "SupplierProfile",
+      "description": "Public non-PII supplier profile and collection location registered by supermarkets, neighborhood kades, farmers, and home gardeners.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "supplierType": { "type": "string", "enum": ["supermarket", "kade", "farmer", "home_gardener"] },
+        "zone": { "type": "string", "maxLength": 80 },
+        "collectionAddress": { "type": "string", "maxLength": 180 },
+        "collectionNotes": { "type": "string", "maxLength": 240 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "openingHours": { "type": "string", "maxLength": 100 },
+        "acceptsCard": { "type": "boolean" },
+        "parkingSpots": { "type": "number" },
+        "parkingType": { "type": "string", "enum": ["covered", "open-air", "basement", "street"] },
+        "verifiedSupplier": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["supplier_registered"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "name", "supplierType", "zone", "collectionAddress",
+        "lat", "lng", "openingHours", "acceptsCard", "parkingSpots",
+        "parkingType", "verifiedSupplier", "source", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Private user preferences document readable and writable only by the authenticated owner."
+    },
+    "/users/{userId}/shoppingList/{itemId}": {
+      "schema": "ShoppingListItem",
+      "description": "Private shopper grocery list items readable and writable only by the authenticated owner."
+    },
+    "/merchantProfiles/{userId}": {
+      "schema": "MerchantProfile",
+      "description": "Registered merchant authorization profiles; owners can self-register with verifiedMerchant=false, only admins can verify merchants."
+    },
+    "/shopPrices/{priceId}": {
+      "schema": "ShopPrice",
+      "description": "Publicly readable normalized shop-specific grocery prices; merchant_reported requires a registered merchant profile, verified requires admin, community_reported requires verified user + userConfirmed=true."
+    },
+    "/receiptSubmissions/{submissionId}": {
+      "schema": "ReceiptSubmission",
+      "description": "Append-only receipt submission audit records requiring verified user and userConfirmed=true."
+    },
+    "/merchantProducts/{productId}": {
+      "schema": "MerchantProduct",
+      "description": "Publicly readable Kandy merchant product prices and stock; create requires registered merchant profile, update/delete requires owner or admin."
+    },
+    "/priceUpdates/{updateId}": {
+      "schema": "PriceUpdate",
+      "description": "Publicly readable append-only price history audit records created by registered merchants."
+    },
+    "/stockReports/{reportId}": {
+      "schema": "StockReport",
+      "description": "Publicly readable append-only stock update records created by verified users."
+    },
+    "/communityReports/{reportId}": {
+      "schema": "CommunityReport",
+      "description": "Publicly readable post-visit community updates; created by verified users, deletable only by author or admin."
+    },
+    "/shopParking/{shopId}": {
+      "schema": "ShopParkingConfig",
+      "description": "Publicly readable one-time shop parking capacity configs; writable only by registered merchant owner or admin."
+    },
+    "/supplierProfiles/{supplierId}": {
+      "schema": "SupplierProfile",
+      "description": "Publicly readable non-PII supplier profiles and collection locations for supermarkets, kades, farmers, and home gardeners; owners manage their own profiles with verifiedSupplier non-escalation."
+    }
+  }
+}

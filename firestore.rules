@@ -1,0 +1,545 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // =========================================================================
+    // Default Deny Catch-All
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Helper Functions
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == "diluni2004@gmail.com";
+    }
+
+    function isRegisteredMerchant() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/merchantProfiles/$(request.auth.uid)) ||
+        isAdmin()
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // =========================================================================
+    // Schema Validators
+    // =========================================================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'role', 'displayName', 'originLocation', 'transportMode',
+          'timeLimit', 'underBudgetToggle', 'selectedPriorities', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'role', 'displayName', 'originLocation', 'transportMode',
+          'timeLimit', 'underBudgetToggle', 'selectedPriorities', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == userId
+        && data.role in ['shopper', 'merchant']
+        && isNonEmptyString(data.displayName, 80)
+        && isNonEmptyString(data.originLocation, 80)
+        && data.transportMode in ['car', 'tuktuk', 'walk']
+        && data.timeLimit in ['20 min', '45 min', 'No rush']
+        && data.underBudgetToggle is bool
+        && data.selectedPriorities is list
+        && data.selectedPriorities.size() <= 10
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMerchantProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'shopName', 'role', 'verifiedMerchant', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'shopName', 'placeId', 'role', 'verifiedMerchant', 'createdAt', 'updatedAt'
+        ])
+        && data.uid == userId
+        && isNonEmptyString(data.shopName, 120)
+        && isOptionalString(data, 'placeId', 128)
+        && data.role == 'merchant'
+        && data.verifiedMerchant is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShopPrice(data) {
+      return data.keys().hasAll([
+          'shopId', 'shopLabel', 'catalogId', 'productName', 'packagePriceLkr',
+          'packageSizeValue', 'packageSizeUnit', 'pricePerBaseUnit', 'basePriceUnit',
+          'stockStatus', 'source', 'userConfirmed', 'submittedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'shopId', 'placeId', 'shopLabel', 'catalogId', 'productName', 'packagePriceLkr',
+          'packageSizeValue', 'packageSizeUnit', 'pricePerBaseUnit', 'basePriceUnit',
+          'stockStatus', 'source', 'userConfirmed', 'submittedByUid', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.shopId, 128)
+        && isOptionalString(data, 'placeId', 128)
+        && isNonEmptyString(data.shopLabel, 120)
+        && isNonEmptyString(data.catalogId, 80)
+        && isNonEmptyString(data.productName, 120)
+        && data.packagePriceLkr is number && data.packagePriceLkr > 0 && data.packagePriceLkr <= 500000
+        && data.packageSizeValue is number && data.packageSizeValue > 0 && data.packageSizeValue <= 10000
+        && isNonEmptyString(data.packageSizeUnit, 30)
+        && data.pricePerBaseUnit is number && data.pricePerBaseUnit > 0 && data.pricePerBaseUnit <= 500000
+        && data.basePriceUnit in ['kg', 'pcs', 'L', 'pack', 'bundle', 'bottle']
+        && data.stockStatus in ['in_stock', 'low_stock', 'out_of_stock']
+        && data.source in ['verified', 'merchant_reported', 'community_reported']
+        && data.userConfirmed == true
+        && isNonEmptyString(data.submittedByUid, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isAuthorizedForShopPriceSource(sourceVal) {
+      return (sourceVal == 'community_reported' && isVerifiedUser())
+        || (sourceVal == 'merchant_reported' && isRegisteredMerchant())
+        || (sourceVal == 'verified' && isAdmin());
+    }
+
+    function isValidReceiptSubmission(data) {
+      return data.keys().hasAll([
+          'shopId', 'shopLabel', 'itemCount', 'userConfirmed', 'source', 'authorUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'shopId', 'placeId', 'shopLabel', 'receiptDate', 'itemCount', 'userConfirmed',
+          'source', 'authorUid', 'createdAt'
+        ])
+        && isNonEmptyString(data.shopId, 128)
+        && isOptionalString(data, 'placeId', 128)
+        && isNonEmptyString(data.shopLabel, 120)
+        && isOptionalString(data, 'receiptDate', 40)
+        && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 40
+        && data.userConfirmed == true
+        && data.source == 'community_reported'
+        && data.authorUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidShoppingListItem(data, userId) {
+      return data.keys().hasAll([
+          'name', 'category', 'unit', 'quantity', 'icon', 'source',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'catalogId', 'category', 'unit', 'quantity', 'normalizedBaseQty',
+          'priceUnit', 'inputRaw', 'icon', 'matchConfidence', 'needsConfirmation',
+          'matchReason', 'source', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerUid == userId
+        && isNonEmptyString(data.name, 120)
+        && isOptionalString(data, 'catalogId', 80)
+        && isNonEmptyString(data.category, 60)
+        && isNonEmptyString(data.unit, 30)
+        && data.quantity is number && data.quantity > 0 && data.quantity <= 500
+        && (!('normalizedBaseQty' in data) || (data.normalizedBaseQty is number && data.normalizedBaseQty > 0 && data.normalizedBaseQty <= 2000))
+        && isOptionalString(data, 'priceUnit', 20)
+        && isOptionalString(data, 'inputRaw', 160)
+        && isNonEmptyString(data.icon, 16)
+        && (!('matchConfidence' in data) || data.matchConfidence in ['exact', 'high', 'uncertain', 'unmatched'])
+        && (!('needsConfirmation' in data) || data.needsConfirmation is bool)
+        && isOptionalString(data, 'matchReason', 220)
+        && data.source in ['manual', 'gemini_ai_confirmed', 'demo']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMerchantProduct(data) {
+      return data.keys().hasAll([
+          'shopName', 'name', 'category', 'price', 'unit', 'stockCount',
+          'stockStatus', 'icon', 'source', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'shopName', 'placeId', 'name', 'category', 'price', 'unit', 'stockCount',
+          'stockStatus', 'icon', 'source', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.shopName, 100)
+        && isOptionalString(data, 'placeId', 128)
+        && isNonEmptyString(data.name, 120)
+        && isNonEmptyString(data.category, 60)
+        && data.price is number && data.price > 0 && data.price <= 500000
+        && isNonEmptyString(data.unit, 30)
+        && data.stockCount is number && data.stockCount >= 0 && data.stockCount <= 100000
+        && data.stockStatus in ['in_stock', 'low_stock', 'out_of_stock']
+        && isNonEmptyString(data.icon, 16)
+        && data.source in ['merchant_verified', 'merchant_reported', 'demo_baseline']
+        && isNonEmptyString(data.ownerUid, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPriceUpdate(data) {
+      return data.keys().hasAll([
+          'productId', 'productName', 'shopName', 'previousPrice', 'newPrice',
+          'unit', 'source', 'authorUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'productId', 'productName', 'shopName', 'previousPrice', 'newPrice',
+          'unit', 'source', 'authorUid', 'createdAt'
+        ])
+        && isNonEmptyString(data.productId, 128)
+        && isNonEmptyString(data.productName, 120)
+        && isNonEmptyString(data.shopName, 100)
+        && data.previousPrice is number && data.previousPrice >= 0 && data.previousPrice <= 500000
+        && data.newPrice is number && data.newPrice > 0 && data.newPrice <= 500000
+        && isNonEmptyString(data.unit, 30)
+        && data.source in ['merchant_verified', 'merchant_reported']
+        && data.authorUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidStockReport(data) {
+      return data.keys().hasAll([
+          'productId', 'productName', 'shopName', 'stockStatus', 'stockCount',
+          'source', 'authorUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'productId', 'productName', 'shopName', 'stockStatus', 'stockCount',
+          'source', 'authorUid', 'createdAt'
+        ])
+        && isNonEmptyString(data.productId, 128)
+        && isNonEmptyString(data.productName, 120)
+        && isNonEmptyString(data.shopName, 100)
+        && data.stockStatus in ['in_stock', 'low_stock', 'out_of_stock']
+        && data.stockCount is number && data.stockCount >= 0 && data.stockCount <= 100000
+        && data.source in ['merchant_verified', 'merchant_reported', 'community_verified', 'community_reported']
+        && data.authorUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidCommunityReport(data) {
+      return data.keys().hasAll([
+          'storeName', 'type', 'text', 'authorLabel', 'helpfulCount',
+          'source', 'authorUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'storeName', 'type', 'text', 'authorLabel', 'helpfulCount',
+          'crowdRating', 'parkingRating', 'freshnessRating', 'itemsFoundRating',
+          'source', 'authorUid', 'createdAt'
+        ])
+        && isNonEmptyString(data.storeName, 120)
+        && data.type in ['freshness', 'parking', 'crowd', 'stock', 'general']
+        && isNonEmptyString(data.text, 280)
+        && isNonEmptyString(data.authorLabel, 50)
+        && data.helpfulCount is int && data.helpfulCount == 0
+        && (!('crowdRating' in data) || data.crowdRating in ['Quiet', 'Moderate', 'Busy'])
+        && (!('parkingRating' in data) || data.parkingRating in ['Easy', 'Limited', 'Difficult'])
+        && (!('freshnessRating' in data) || data.freshnessRating in ['Fresh', 'Okay', 'Poor'])
+        && (!('itemsFoundRating' in data) || data.itemsFoundRating in ['Everything found', 'Some items missing'])
+        && data.source in ['community_verified']
+        && data.authorUid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
+    function isValidShopParkingConfig(data) {
+      return data.keys().hasAll([
+          'shopName', 'totalSpots', 'parkingType', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'shopName', 'totalSpots', 'parkingType', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.shopName, 120)
+        && data.totalSpots is int && data.totalSpots >= 0 && data.totalSpots <= 500
+        && data.parkingType in ['covered', 'open-air', 'basement', 'street']
+        && isNonEmptyString(data.ownerUid, 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupplierProfile(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'name', 'supplierType', 'zone', 'collectionAddress',
+          'lat', 'lng', 'openingHours', 'acceptsCard', 'parkingSpots',
+          'parkingType', 'verifiedSupplier', 'source', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'name', 'supplierType', 'zone', 'collectionAddress',
+          'collectionNotes', 'lat', 'lng', 'openingHours', 'acceptsCard',
+          'parkingSpots', 'parkingType', 'verifiedSupplier', 'source',
+          'createdAt', 'updatedAt'
+        ])
+        && isNonEmptyString(data.ownerUid, 128)
+        && isNonEmptyString(data.name, 120)
+        && data.supplierType in ['supermarket', 'kade', 'farmer', 'home_gardener']
+        && isNonEmptyString(data.zone, 80)
+        && isNonEmptyString(data.collectionAddress, 180)
+        && isOptionalString(data, 'collectionNotes', 240)
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && isNonEmptyString(data.openingHours, 100)
+        && data.acceptsCard is bool
+        && data.parkingSpots is int && data.parkingSpots >= 0 && data.parkingSpots <= 500
+        && data.parkingType in ['covered', 'open-air', 'basement', 'street']
+        && data.verifiedSupplier is bool
+        && data.source == 'supplier_registered'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // 1. Private User Preferences & Shopping Lists (Strict PII Isolation)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(request.resource.data, userId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'role', 'displayName', 'originLocation', 'transportMode',
+          'timeLimit', 'underBudgetToggle', 'selectedPriorities', 'updatedAt'
+        ])
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /shoppingList/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(itemId)
+          && isOwner(userId)
+          && isValidShoppingListItem(request.resource.data, userId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(itemId)
+          && isOwner(userId)
+          && isValidShoppingListItem(request.resource.data, userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'catalogId', 'category', 'unit', 'quantity', 'normalizedBaseQty',
+            'priceUnit', 'inputRaw', 'icon', 'matchConfidence', 'needsConfirmation',
+            'matchReason', 'source', 'updatedAt'
+          ])
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+      }
+    }
+
+    // =========================================================================
+    // 2. Merchant Authorization Profiles (No Self-Escalation of verifiedMerchant)
+    // =========================================================================
+    match /merchantProfiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() && request.query.limit <= 100;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidMerchantProfile(request.resource.data, userId)
+        && (request.resource.data.verifiedMerchant == false || isAdmin())
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && (isOwner(userId) || isAdmin())
+        && isValidMerchantProfile(request.resource.data, userId)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            request.resource.data.verifiedMerchant == resource.data.verifiedMerchant
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'shopName', 'placeId', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    // =========================================================================
+    // 3. Normalized Shop-Specific Grocery Prices (Merchant, Receipt & CSV)
+    // =========================================================================
+    match /shopPrices/{priceId} {
+      allow get: if isValidId(priceId);
+      allow list: if request.query.limit <= 100;
+      allow create: if isValidId(priceId)
+        && isValidShopPrice(request.resource.data)
+        && isAuthorizedForShopPriceSource(request.resource.data.source)
+        && request.resource.data.submittedByUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isValidId(priceId)
+        && (isOwner(resource.data.submittedByUid) || isAdmin())
+        && isValidShopPrice(request.resource.data)
+        && isAuthorizedForShopPriceSource(request.resource.data.source)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'shopLabel', 'placeId', 'productName', 'packagePriceLkr', 'packageSizeValue',
+          'packageSizeUnit', 'pricePerBaseUnit', 'basePriceUnit', 'stockStatus',
+          'source', 'userConfirmed', 'updatedAt'
+        ])
+        && request.resource.data.shopId == resource.data.shopId
+        && request.resource.data.catalogId == resource.data.catalogId
+        && request.resource.data.submittedByUid == resource.data.submittedByUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidId(priceId) && (isOwner(resource.data.submittedByUid) || isAdmin());
+    }
+
+    // =========================================================================
+    // 4. Append-Only User-Confirmed Receipt Submissions Log
+    // =========================================================================
+    match /receiptSubmissions/{submissionId} {
+      allow get: if isValidId(submissionId) && (isOwner(resource.data.authorUid) || isAdmin());
+      allow list: if isAdmin() && request.query.limit <= 100;
+      allow create: if isValidId(submissionId)
+        && isVerifiedUser()
+        && isValidReceiptSubmission(request.resource.data);
+      allow update: if false;
+      allow delete: if isValidId(submissionId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 5. Public Non-PII Market Data: Merchant Products (Merchant Role Required)
+    // =========================================================================
+    match /merchantProducts/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if request.query.limit <= 100;
+      allow create: if isValidId(productId)
+        && isRegisteredMerchant()
+        && isValidMerchantProduct(request.resource.data)
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isValidId(productId)
+        && (isOwner(resource.data.ownerUid) || isAdmin())
+        && isValidMerchantProduct(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'shopName', 'placeId', 'name', 'category', 'price', 'unit', 'stockCount',
+          'stockStatus', 'icon', 'source', 'updatedAt'
+        ])
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidId(productId) && (isOwner(resource.data.ownerUid) || isAdmin());
+    }
+
+    // =========================================================================
+    // 6. Public Append-Only Price Updates Audit Log
+    // =========================================================================
+    match /priceUpdates/{updateId} {
+      allow get: if isValidId(updateId);
+      allow list: if request.query.limit <= 100;
+      allow create: if isValidId(updateId)
+        && isRegisteredMerchant()
+        && isValidPriceUpdate(request.resource.data);
+      allow update: if false;
+      allow delete: if isValidId(updateId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 7. Public Append-Only Stock Reports Log
+    // =========================================================================
+    match /stockReports/{reportId} {
+      allow get: if isValidId(reportId);
+      allow list: if request.query.limit <= 100;
+      allow create: if isValidId(reportId)
+        && isVerifiedUser()
+        && isValidStockReport(request.resource.data);
+      allow update: if false;
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 8. Public Non-PII Community Feedback Reports
+    // =========================================================================
+    match /communityReports/{reportId} {
+      allow get: if isValidId(reportId);
+      allow list: if request.query.limit <= 100;
+      allow create: if isValidId(reportId)
+        && isVerifiedUser()
+        && isValidCommunityReport(request.resource.data);
+      allow update: if false;
+      allow delete: if isValidId(reportId) && (isOwner(resource.data.authorUid) || isAdmin());
+    }
+
+    // =========================================================================
+    // 9. Public Shop Parking Capacity Configs (Merchant Role Required)
+    // =========================================================================
+    match /shopParking/{shopId} {
+      allow get: if isValidId(shopId);
+      allow list: if request.query.limit <= 100;
+      allow create: if isValidId(shopId)
+        && isRegisteredMerchant()
+        && isValidShopParkingConfig(request.resource.data)
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isValidId(shopId)
+        && (isOwner(resource.data.ownerUid) || isAdmin())
+        && isValidShopParkingConfig(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'shopName', 'totalSpots', 'parkingType', 'updatedAt'
+        ])
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidId(shopId) && (isOwner(resource.data.ownerUid) || isAdmin());
+    }
+
+    // =========================================================================
+    // 10. Public Non-PII Supplier Profiles & Collection Locations
+    //     (Supermarkets, Neighborhood Kades, Farmers & Home Gardeners)
+    // =========================================================================
+    match /supplierProfiles/{supplierId} {
+      allow get: if isValidId(supplierId);
+      allow list: if request.query.limit <= 100;
+      allow create: if isValidId(supplierId)
+        && isVerifiedUser()
+        && isValidSupplierProfile(request.resource.data)
+        && request.resource.data.ownerUid == request.auth.uid
+        && (request.resource.data.verifiedSupplier == false || isAdmin())
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isValidId(supplierId)
+        && (isOwner(resource.data.ownerUid) || isAdmin())
+        && isValidSupplierProfile(request.resource.data)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            request.resource.data.verifiedSupplier == resource.data.verifiedSupplier
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'name', 'supplierType', 'zone', 'collectionAddress', 'collectionNotes',
+              'lat', 'lng', 'openingHours', 'acceptsCard', 'parkingSpots',
+              'parkingType', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(supplierId) && (isOwner(resource.data.ownerUid) || isAdmin());
+    }
+  }
+}
