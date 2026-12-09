@@ -1,7 +1,7 @@
 
 # Sathiye Kade | සතියේ කඩේ | சத்தியே கடே
 
-### The cheapest isn't always the smartest.
+### Less guessing, more living.
 
 **Personalised Shopping. Sustainable Choices.**
 
