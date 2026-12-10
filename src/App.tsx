@@ -4488,6 +4488,7 @@ export default function App() {
         {scannerType && (
           <ScannerModal
             type={scannerType}
+            language={language}
             merchantProducts={merchantProducts}
             onClose={() => setScannerType(null)}
             onItemsDetected={(items) => {

@@ -185,6 +185,12 @@ http://localhost:3000
 
 Do not navigate to `http://0.0.0.0:3000`.
 
+#### Voice Input & Microphone Permissions
+
+- **Permission Prompt**: Sathiye Kade only requests microphone access when you tap **Start Voice Mic** inside the Multilingual Voice & Note Parser.
+- **If Microphone Access Is Blocked**: Open **Browser Site Settings → Microphone → Allow** (via the lock/tune icon next to the address bar), refresh the page, and tap **Retry Microphone**.
+- **Embedded Google AI Studio Preview**: Embedded preview iframes inside Google AI Studio may restrict microphone access regardless of browser settings. Open the app in a standalone browser tab/window to use voice input, or type/paste your Sinhala, Tamil, or English grocery list directly into the text box as a fallback.
+
 ---
 
 ## Demonstration Guide

@@ -130,7 +130,7 @@ export function validateExtractionPayload(
     throw new Error('Model returned an empty or malformed JSON structure.');
   }
   const obj = parsed as Record<string, unknown>;
-  const isValidGroceryImage = Boolean(obj.isValidGroceryImage);
+  const rawIsValid = Boolean(obj.isValidGroceryImage);
   const rawDocType = typeof obj.documentType === 'string' ? obj.documentType : fallbackDocType;
   const documentType: ValidatedExtractionResult['documentType'] =
     rawDocType === 'handwritten_list' ||
@@ -146,7 +146,7 @@ export function validateExtractionPayload(
         .slice(0, 6)
     : [];
 
-  const warningMessage =
+  let warningMessage =
     typeof obj.warningMessage === 'string' && obj.warningMessage.trim().length > 0
       ? obj.warningMessage.trim().slice(0, 240)
       : undefined;
@@ -220,7 +220,8 @@ export function validateExtractionPayload(
       Boolean(rec.needsConfirmation) ||
       confidence !== 'high' ||
       Boolean(uncertaintyReason) ||
-      documentType === 'printed_receipt';
+      documentType === 'printed_receipt' ||
+      !rawIsValid;
 
     items.push({
       rawText: rawText || normalizedName,
@@ -229,13 +230,25 @@ export function validateExtractionPayload(
       unit,
       confidence,
       needsConfirmation,
-      uncertaintyReason,
+      uncertaintyReason:
+        uncertaintyReason ||
+        (!rawIsValid
+          ? 'Handwriting or image quality was partially uncertain; please verify before adding.'
+          : undefined),
       detectedLanguage:
         typeof rec.detectedLanguage === 'string' ? rec.detectedLanguage.trim().slice(0, 40) : undefined,
       unitPriceLkr,
       lineTotalLkr,
       packageSizeText,
     });
+  }
+
+  // Reconcile contradictory model output: if items were actually extracted, do not discard them;
+  // surface them with mandatory user confirmation while keeping empty non-grocery rejections intact.
+  const isValidGroceryImage = rawIsValid || items.length > 0;
+  if (!rawIsValid && items.length > 0 && !warningMessage) {
+    warningMessage =
+      'Some handwriting or image details were uncertain. Please review and confirm each extracted item before adding.';
   }
 
   return {
@@ -251,7 +264,7 @@ export function validateExtractionPayload(
   };
 }
 
-async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
@@ -263,12 +276,14 @@ async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Pr
         msg.includes('503') ||
         msg.includes('500') ||
         msg.includes('UNAVAILABLE') ||
+        msg.toLowerCase().includes('high demand') ||
         msg.includes('ECONNRESET') ||
         msg.includes('ETIMEDOUT');
       if (!isRetryable || attempt === maxAttempts) {
         throw err;
       }
-      await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+      const backoffMs = attempt === 1 ? 1000 : 2500;
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
     }
   }
   throw lastError;
@@ -1032,13 +1047,23 @@ export function createApp(options: CreateAppOptions = {}): Express {
             systemInstruction: EXTRACTION_SYSTEM_INSTRUCTION,
             responseMimeType: 'application/json',
             responseSchema: EXTRACTION_RESPONSE_SCHEMA,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: {
+              thinkingLevel: hasImage ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+            },
+            seed: 42,
           },
         })
       );
 
+      const finishReason = response.candidates?.[0]?.finishReason;
       const rawJsonText = (response.text ?? '').trim();
       if (!rawJsonText) {
+        console.warn('[/api/extract-list] Empty model response', {
+          finishReason,
+          hasImage,
+          sourceHint,
+          mimeType: hasImage ? mimeType : undefined,
+        });
         return res.status(502).json({
           error: 'Gemini returned an empty response. Please try again with a clearer photo.',
           code: 'EMPTY_MODEL_RESPONSE',
@@ -1049,6 +1074,12 @@ export function createApp(options: CreateAppOptions = {}): Express {
       try {
         parsed = JSON.parse(rawJsonText);
       } catch {
+        console.warn('[/api/extract-list] Malformed JSON response', {
+          finishReason,
+          hasImage,
+          sourceHint,
+          rawLength: rawJsonText.length,
+        });
         return res.status(502).json({
           error: 'Could not validate the AI response format. Please retry or add items manually.',
           code: 'INVALID_MODEL_JSON',
@@ -1059,6 +1090,20 @@ export function createApp(options: CreateAppOptions = {}): Express {
         parsed,
         hasImage ? (sourceHint === 'receipt' ? 'printed_receipt' : 'handwritten_list') : 'text_input'
       );
+
+      if (!validated.isValidGroceryImage || validated.items.length === 0) {
+        console.warn('[/api/extract-list] Extraction returned no valid items', {
+          finishReason,
+          isValidGroceryImage: validated.isValidGroceryImage,
+          documentType: validated.documentType,
+          itemsCount: validated.items.length,
+          warningMessage: validated.warningMessage,
+          sourceHint,
+          hasImage,
+          mimeType: hasImage ? mimeType : undefined,
+          base64Bytes: hasImage ? imageBase64.length : undefined,
+        });
+      }
 
       return res.json(validated);
     } catch (err: unknown) {
@@ -1075,6 +1120,17 @@ export function createApp(options: CreateAppOptions = {}): Express {
         return res.status(429).json({
           error: 'Gemini API rate limit reached right now. Please wait a moment and try again, or add items manually.',
           code: 'GEMINI_RATE_LIMITED',
+        });
+      }
+      if (
+        msg.includes('503') ||
+        msg.includes('UNAVAILABLE') ||
+        msg.toLowerCase().includes('high demand')
+      ) {
+        return res.status(503).json({
+          error:
+            'Gemini is temporarily experiencing high demand. Please tap Retry in a few seconds or enter items manually.',
+          code: 'GEMINI_HIGH_DEMAND',
         });
       }
 

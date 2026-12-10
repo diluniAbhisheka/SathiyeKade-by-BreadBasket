@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   FileText,
   Image as ImageIcon,
+  Info,
   Loader2,
   Mic,
   MicOff,
@@ -21,8 +22,10 @@ import {
   ExtractedGroceryItem,
   ExtractionApiResponse,
   GroceryItem,
+  Language,
   MerchantProduct,
 } from '../types';
+import { TRANSLATIONS } from '../data/mockData';
 import {
   buildGroceryItemFromMatch,
   matchGroceryInput,
@@ -32,6 +35,7 @@ import {
 
 interface ScannerModalProps {
   type: 'camera' | 'mic';
+  language?: Language;
   onClose: () => void;
   onItemsDetected: (items: GroceryItem[]) => void;
   merchantProducts?: MerchantProduct[];
@@ -119,6 +123,9 @@ async function resizeImageToJpegBase64(file: File, maxDimension = 1600): Promise
           });
           return;
         }
+        // Fill white before drawing so transparent PNGs do not render with black backgrounds in JPEG
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
         const compressedUrl = canvas.toDataURL('image/jpeg', 0.86);
         const commaIdx = compressedUrl.indexOf(',');
@@ -136,14 +143,17 @@ async function resizeImageToJpegBase64(file: File, maxDimension = 1600): Promise
 
 export const ScannerModal: React.FC<ScannerModalProps> = ({
   type,
+  language = 'en',
   onClose,
   onItemsDetected,
   merchantProducts = [],
   onOpenReceiptPriceReview,
 }) => {
+  const t = TRANSLATIONS[language];
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const recognitionRef = useRef<any>(null);
+  const lastImagePayloadRef = useRef<{ base64: string; mimeType: string } | null>(null);
 
   const [sourceHint, setSourceHint] = useState<'handwritten_list' | 'receipt'>('handwritten_list');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -162,14 +172,64 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
 
   // Voice / Multilingual note states
   const [noteInput, setNoteInput] = useState('');
-  const [speechLang, setSpeechLang] = useState<'en-LK' | 'si-LK' | 'ta-LK'>('en-LK');
+  const [speechLang, setSpeechLang] = useState<'en-LK' | 'si-LK' | 'ta-LK'>(() =>
+    language === 'si' ? 'si-LK' : language === 'ta' ? 'ta-LK' : 'en-LK'
+  );
   const [isListening, setIsListening] = useState(false);
   const [speechSupported, setSpeechSupported] = useState(false);
+  const [micPermissionState, setMicPermissionState] = useState<
+    'unknown' | 'granted' | 'prompt' | 'denied'
+  >('unknown');
+  const [micIssue, setMicIssue] = useState<
+    'none' | 'denied' | 'embedded_blocked' | 'no_speech' | 'hardware' | 'network' | 'unsupported'
+  >('none');
+  const [micRetryNotice, setMicRetryNotice] = useState<string | null>(null);
+  const [isEmbeddedFrame] = useState<boolean>(() => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  });
 
   useEffect(() => {
     const win = window as unknown as Record<string, unknown>;
-    setSpeechSupported(Boolean(win.SpeechRecognition || win.webkitSpeechRecognition));
+    const supported = Boolean(win.SpeechRecognition || win.webkitSpeechRecognition);
+    setSpeechSupported(supported);
+
+    // Passive permission status check only — never requests microphone access on mount
+    let permissionStatus: PermissionStatus | null = null;
+    let cancelled = false;
+    if (type === 'mic' && typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'microphone' as PermissionName })
+        .then((status) => {
+          if (cancelled) return;
+          permissionStatus = status;
+          const applyState = (state: PermissionState) => {
+            setMicPermissionState(state);
+            if (state === 'granted') {
+              setMicIssue((prev) =>
+                prev === 'denied' || prev === 'embedded_blocked' ? 'none' : prev
+              );
+              setMicRetryNotice(null);
+            }
+          };
+          applyState(status.state);
+          status.onchange = () => {
+            if (!cancelled) applyState(status.state);
+          };
+        })
+        .catch(() => {
+          // Some browsers (e.g., Safari/Firefox) do not support querying 'microphone' permission
+        });
+    }
+
     return () => {
+      cancelled = true;
+      if (permissionStatus) {
+        permissionStatus.onchange = null;
+      }
       if (recognitionRef.current) {
         try {
           recognitionRef.current.stop();
@@ -178,7 +238,7 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
         }
       }
     };
-  }, []);
+  }, [type]);
 
   const mapExtractedToReviewItems = (
     items: ExtractedGroceryItem[],
@@ -215,28 +275,14 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
     });
   };
 
-  const handleImageSelected = async (file: File | undefined) => {
-    if (!file) return;
+  const runImageExtraction = async (base64: string, mimeType: string) => {
     setErrorMessage(null);
     setWarningMessage(null);
     setReviewItems([]);
     setDetectedLanguages([]);
-    setSelectedFileName(file.name);
-
-    if (!file.type.startsWith('image/')) {
-      setErrorMessage('Please select a valid image file (JPG, PNG, or WEBP).');
-      return;
-    }
-    if (file.size > 12 * 1024 * 1024) {
-      setErrorMessage('Image file is larger than 12 MB. Please capture or choose a smaller photo.');
-      return;
-    }
-
     setIsProcessing(true);
-    try {
-      const { base64, mimeType, previewUrl: url } = await resizeImageToJpegBase64(file);
-      setPreviewUrl(url);
 
+    try {
       const response = await fetch('/api/extract-list', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -303,18 +349,53 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
     }
   };
 
-  const handleToggleVoice = () => {
+  const handleImageSelected = async (file: File | undefined) => {
+    if (!file) return;
     setErrorMessage(null);
-    if (isListening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setIsListening(false);
+    setWarningMessage(null);
+    setReviewItems([]);
+    setDetectedLanguages([]);
+    setSelectedFileName(file.name);
+
+    if (!file.type.startsWith('image/')) {
+      setErrorMessage('Please select a valid image file (JPG, PNG, or WEBP).');
       return;
     }
+    if (file.size > 12 * 1024 * 1024) {
+      setErrorMessage('Image file is larger than 12 MB. Please capture or choose a smaller photo.');
+      return;
+    }
+
+    setIsProcessing(true);
+    try {
+      const { base64, mimeType, previewUrl: url } = await resizeImageToJpegBase64(file);
+      setPreviewUrl(url);
+      lastImagePayloadRef.current = { base64, mimeType };
+      await runImageExtraction(base64, mimeType);
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Could not prepare this photo for scanning. Please retry or add items manually.'
+      );
+      setIsProcessing(false);
+    }
+  };
+
+  const handleRetryImageScan = () => {
+    if (!lastImagePayloadRef.current || isProcessing) return;
+    const { base64, mimeType } = lastImagePayloadRef.current;
+    void runImageExtraction(base64, mimeType);
+  };
+
+  const startVoiceCapture = (isRetry = false) => {
+    setErrorMessage(null);
+    setMicRetryNotice(null);
 
     const win = window as unknown as Record<string, any>;
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechRec) {
-      setErrorMessage('Browser speech recognition is unavailable here. Please type your Sinhala, Tamil, or English list below.');
+      setMicIssue('unsupported');
       return;
     }
 
@@ -324,11 +405,43 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
       recognition.continuous = false;
       recognition.interimResults = true;
 
-      recognition.onstart = () => setIsListening(true);
+      recognition.onstart = () => {
+        setIsListening(true);
+        setMicPermissionState('granted');
+        setMicIssue('none');
+        setMicRetryNotice(null);
+      };
       recognition.onend = () => setIsListening(false);
       recognition.onerror = (ev: any) => {
         setIsListening(false);
-        setErrorMessage(`Voice capture issue (${ev?.error || 'mic unavailable'}). You can type directly below.`);
+        const code = String(ev?.error || '').toLowerCase();
+        if (code === 'aborted') return;
+
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          if (isEmbeddedFrame) {
+            setMicIssue('embedded_blocked');
+          } else {
+            setMicPermissionState('denied');
+            setMicIssue('denied');
+          }
+          if (isRetry) {
+            setMicRetryNotice(t.micRetryStillBlocked);
+          }
+          return;
+        }
+        if (code === 'no-speech') {
+          setMicIssue('no_speech');
+          return;
+        }
+        if (code === 'audio-capture') {
+          setMicIssue('hardware');
+          return;
+        }
+        if (code === 'network') {
+          setMicIssue('network');
+          return;
+        }
+        setMicIssue(isEmbeddedFrame ? 'embedded_blocked' : 'denied');
       };
       recognition.onresult = (event: any) => {
         let transcript = '';
@@ -340,10 +453,55 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
 
       recognitionRef.current = recognition;
       recognition.start();
-    } catch {
+    } catch (err: unknown) {
       setIsListening(false);
-      setErrorMessage('Could not start microphone capture. Please type your items directly below.');
+      const errName = err instanceof Error ? err.name : '';
+      if (errName === 'NotAllowedError' || errName === 'SecurityError') {
+        if (isEmbeddedFrame) {
+          setMicIssue('embedded_blocked');
+        } else {
+          setMicPermissionState('denied');
+          setMicIssue('denied');
+        }
+        if (isRetry) {
+          setMicRetryNotice(t.micRetryStillBlocked);
+        }
+      } else {
+        setMicIssue('hardware');
+      }
     }
+  };
+
+  const handleToggleVoice = () => {
+    if (isListening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsListening(false);
+      return;
+    }
+    startVoiceCapture(false);
+  };
+
+  const handleRetryMicrophone = async () => {
+    if (isListening && recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      setIsListening(false);
+    }
+
+    // Re-check passive permission state if browser supports it before retrying capture
+    if (typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      try {
+        const status = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+        setMicPermissionState(status.state);
+      } catch {
+        // ignore unsupported query
+      }
+    }
+
+    startVoiceCapture(true);
   };
 
   const handleExtractFromNoteWithGemini = async () => {
@@ -697,6 +855,84 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                 </button>
               </div>
 
+              {/* Short Microphone Permission Reminder (directly below Start Voice Mic) */}
+              <div className="flex items-start gap-1.5 rounded-xl bg-[#FFF4EB]/80 border border-amber-200/80 px-2.5 py-2 text-[11px] text-amber-950/90">
+                <Info className="h-3.5 w-3.5 text-[#C85200] shrink-0 mt-0.5" />
+                <p className="leading-snug">{t.micReminder}</p>
+              </div>
+
+              {/* User-Friendly Microphone Permission & Embedded Restriction Guidance */}
+              {(micIssue !== 'none' || micPermissionState === 'denied' || !speechSupported) && (
+                <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 space-y-2.5 text-xs text-amber-950">
+                  {!speechSupported || micIssue === 'unsupported' ? (
+                    <div className="flex items-start gap-2">
+                      <MicOff className="h-4 w-4 text-[#C85200] shrink-0 mt-0.5" />
+                      <p className="leading-snug font-medium">{t.micUnsupported}</p>
+                    </div>
+                  ) : micIssue === 'embedded_blocked' ||
+                    (isEmbeddedFrame && micPermissionState === 'denied') ? (
+                    <>
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="h-4 w-4 text-[#C85200] shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <p className="font-extrabold text-stone-900">{t.micEmbeddedTitle}</p>
+                          <p className="text-[11px] leading-snug text-amber-950/90">
+                            {t.micEmbeddedNote}
+                          </p>
+                          <p className="text-[11px] leading-snug text-stone-700 pt-0.5">
+                            {t.micEmbeddedCheckSettings}
+                          </p>
+                        </div>
+                      </div>
+                    </>
+                  ) : micIssue === 'denied' || micPermissionState === 'denied' ? (
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 text-[#C85200] shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <p className="font-extrabold text-stone-900">{t.micBlockedTitle}</p>
+                        <p className="text-[11px] leading-snug text-amber-950/90">
+                          {t.micDeniedSteps}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="h-4 w-4 text-[#C85200] shrink-0 mt-0.5" />
+                      <p className="text-[11px] leading-snug font-medium">
+                        {micIssue === 'no_speech'
+                          ? t.micNoSpeech
+                          : micIssue === 'hardware'
+                          ? t.micHardwareIssue
+                          : t.micNetworkIssue}
+                      </p>
+                    </div>
+                  )}
+
+                  {micRetryNotice && (
+                    <p className="text-[11px] font-semibold text-[#C85200] bg-white/80 border border-amber-200 rounded-xl px-2.5 py-1.5 leading-snug">
+                      {micRetryNotice}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    {speechSupported && micIssue !== 'unsupported' && (
+                      <button
+                        type="button"
+                        disabled={isProcessing}
+                        onClick={handleRetryMicrophone}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#C85200] hover:bg-[#B04700] disabled:opacity-50 px-3 py-1.5 text-[11px] font-bold text-white shadow-xs transition"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        {t.micRetryButton}
+                      </button>
+                    )}
+                    <p className="text-[10px] font-medium text-stone-600 leading-snug">
+                      {t.micManualFallbackHint}
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <button
                 type="button"
                 disabled={isProcessing || !noteInput.trim()}
@@ -728,14 +964,25 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
                 <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
                 <p className="leading-snug font-medium">{errorMessage}</p>
               </div>
-              <div className="flex items-center gap-2 pt-0.5">
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                {type === 'camera' && lastImagePayloadRef.current && (
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={handleRetryImageScan}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#C85200] hover:bg-[#B04700] disabled:opacity-50 px-2.5 py-1 text-[11px] font-bold text-white"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Retry Scan
+                  </button>
+                )}
                 {type === 'camera' && (
                   <button
                     type="button"
                     onClick={() => uploadInputRef.current?.click()}
                     className="inline-flex items-center gap-1 rounded-lg bg-white border border-rose-200 px-2.5 py-1 text-[11px] font-bold text-rose-800 hover:bg-rose-100"
                   >
-                    <RefreshCw className="h-3 w-3" />
+                    <Upload className="h-3 w-3" />
                     Try Another Photo
                   </button>
                 )}
@@ -752,9 +999,24 @@ export const ScannerModal: React.FC<ScannerModalProps> = ({
 
           {/* Warning Banner (Invalid image / Partial readability / Fallback notice) */}
           {warningMessage && (
-            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 flex items-start gap-2 text-xs text-amber-950">
-              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
-              <p className="leading-snug">{warningMessage}</p>
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 space-y-2 text-xs text-amber-950">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                <p className="leading-snug">{warningMessage}</p>
+              </div>
+              {type === 'camera' && lastImagePayloadRef.current && reviewItems.length === 0 && (
+                <div className="flex items-center gap-2 pl-6">
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={handleRetryImageScan}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#C85200] hover:bg-[#B04700] disabled:opacity-50 px-2.5 py-1 text-[11px] font-bold text-white"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Retry Scan
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createApp, validateExtractionPayload } from '../../server';
+import { TRANSLATIONS } from '../../src/data/mockData';
 
 function makeJsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -353,4 +354,73 @@ test('Firestore security rules enforce default-deny, merchant/supplier role chec
   assert.ok(rules.includes("sourceVal == 'merchant_reported' && isRegisteredMerchant()"), 'merchant_reported prices must require registered merchant');
   assert.ok(rules.includes("sourceVal == 'verified' && isAdmin()"), 'verified tier must be admin-only');
   assert.ok(rules.includes('allow read, write: if false;'), 'Default deny catch-all must be present');
+});
+
+test('validateExtractionPayload preserves uncertain handwritten items on contradictory flag while rejecting empty non-grocery images', () => {
+  const uncertainHandwritten = validateExtractionPayload(
+    {
+      isValidGroceryImage: false,
+      documentType: 'handwritten_list',
+      detectedLanguages: ['Sinhala'],
+      items: [
+        {
+          rawText: 'පොල් 2',
+          normalizedName: 'Fresh Coconut',
+          quantity: 2,
+          unit: 'pcs',
+          confidence: 'medium',
+          needsConfirmation: false,
+        },
+      ],
+    },
+    'handwritten_list'
+  );
+  assert.equal(uncertainHandwritten.isValidGroceryImage, true);
+  assert.equal(uncertainHandwritten.items.length, 1);
+  assert.equal(uncertainHandwritten.items[0].needsConfirmation, true);
+  assert.ok(uncertainHandwritten.warningMessage && uncertainHandwritten.warningMessage.length > 10);
+
+  const genuinelyInvalid = validateExtractionPayload(
+    {
+      isValidGroceryImage: false,
+      documentType: 'other',
+      detectedLanguages: [],
+      warningMessage: 'This photo does not show a grocery list.',
+      items: [],
+    },
+    'handwritten_list'
+  );
+  assert.equal(genuinelyInvalid.isValidGroceryImage, false);
+  assert.equal(genuinelyInvalid.items.length, 0);
+});
+
+test('Multilingual microphone permission guidance keys exist for English, Sinhala, and Tamil', () => {
+  const requiredKeys = [
+    'micReminder',
+    'micBlockedTitle',
+    'micDeniedSteps',
+    'micEmbeddedTitle',
+    'micEmbeddedNote',
+    'micEmbeddedCheckSettings',
+    'micRetryButton',
+    'micRetryStillBlocked',
+    'micNoSpeech',
+    'micHardwareIssue',
+    'micNetworkIssue',
+    'micUnsupported',
+    'micManualFallbackHint',
+  ] as const;
+
+  for (const lang of ['en', 'si', 'ta'] as const) {
+    for (const key of requiredKeys) {
+      const value = TRANSLATIONS[lang][key];
+      assert.equal(typeof value, 'string', `Missing ${lang}.${key}`);
+      assert.ok(value.trim().length > 5, `Empty ${lang}.${key}`);
+      assert.equal(value.toLowerCase().includes('not-allowed'), false, `Raw technical code found in ${lang}.${key}`);
+    }
+    assert.ok(
+      TRANSLATIONS[lang].micDeniedSteps.includes('Browser Site Settings → Microphone → Allow'),
+      `${lang}.micDeniedSteps must guide users to Browser Site Settings → Microphone → Allow`
+    );
+  }
 });
